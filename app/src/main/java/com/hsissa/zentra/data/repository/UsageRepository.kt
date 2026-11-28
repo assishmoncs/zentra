@@ -37,18 +37,41 @@ class UsageRepository @Inject constructor(
             val nextDayStart = targetDate.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
             val dayEnd = if (i == 0) System.currentTimeMillis() else nextDayStart - 1
 
-            // A cached record may be a partial snapshot from the previous day. Reconcile it
-            // against system events instead of treating that snapshot as a final daily total.
+            // Fast path: finalized past days already stored in Room skip costly UsageEvents IPC.
+            if (i > 0) {
+                val finalizedCache = usageLocalDataSource.get(dayStart)?.takeIf { it.isFinalized }
+                if (finalizedCache != null) {
+                    results.add(
+                        DailyUsageSummary(
+                            totalScreenTimeMillis = finalizedCache.totalScreenTimeMillis,
+                            weightedScreenTimeMillis = finalizedCache.weightedScreenTimeMillis,
+                            topApps = usageLocalDataSource.decodeTopApps(finalizedCache),
+                            dayTimestamp = finalizedCache.dayTimestamp
+                        )
+                    )
+                    continue
+                }
+            }
+
+            // Reconcile today or unfinalized past days against system events.
             val queried = usageStatsDataSource.getSummaryForDay(dayStart, dayEnd)
             val systemSummary = if (queried.dayTimestamp == 0L) queried.copy(dayTimestamp = dayStart) else queried
             if (i > 0 && systemSummary.isAvailable) {
                 usageLocalDataSource.save(systemSummary, isFinalized = true)
             }
             val cache = if (!systemSummary.isAvailable && i > 0) usageLocalDataSource.get(dayStart) else null
-            results.add(if (cache?.isFinalized == true) {
-                DailyUsageSummary(cache.totalScreenTimeMillis, cache.weightedScreenTimeMillis,
-                    usageLocalDataSource.decodeTopApps(cache), dayTimestamp = cache.dayTimestamp)
-            } else systemSummary)
+            results.add(
+                if (cache?.isFinalized == true) {
+                    DailyUsageSummary(
+                        totalScreenTimeMillis = cache.totalScreenTimeMillis,
+                        weightedScreenTimeMillis = cache.weightedScreenTimeMillis,
+                        topApps = usageLocalDataSource.decodeTopApps(cache),
+                        dayTimestamp = cache.dayTimestamp
+                    )
+                } else {
+                    systemSummary
+                }
+            )
         }
 
         results.reversed()

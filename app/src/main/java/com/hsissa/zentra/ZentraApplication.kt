@@ -1,6 +1,7 @@
 package com.hsissa.zentra
 
 import android.app.Application
+import android.content.Context
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -14,23 +15,23 @@ class ZentraApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        
-        // Initialize Notification Channel
         NotificationHelper.createNotificationChannel(this)
-        
-        // Schedule Mindfulness Worker (every 1 hour)
-        scheduleMindfulnessCheck()
+        scheduleMindfulnessCheck(this)
     }
 
-    private fun scheduleMindfulnessCheck() {
-        val mindfulnessWorkRequest = PeriodicWorkRequestBuilder<MindfulnessWorker>(
-            1, TimeUnit.HOURS
-        ).build()
+    companion object {
+        private const val MINDFULNESS_WORK_NAME = "MindfulnessCheck"
 
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-            "MindfulnessCheck",
-            ExistingPeriodicWorkPolicy.KEEP,
-            mindfulnessWorkRequest
-        )
+        fun scheduleMindfulnessCheck(context: Context) {
+            val mindfulnessWorkRequest = PeriodicWorkRequestBuilder<MindfulnessWorker>(
+                15, TimeUnit.MINUTES
+            ).build()
+
+            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+                MINDFULNESS_WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                mindfulnessWorkRequest
+            )
+        }
     }
 }

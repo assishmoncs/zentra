@@ -1,29 +1,60 @@
 package com.hsissa.zentra.service
 
 import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import androidx.annotation.Keep
 import com.google.gson.annotations.SerializedName
 import com.hsissa.zentra.core.SettingsManager
+import com.hsissa.zentra.core.UsageEventCalculator
 import com.hsissa.zentra.util.TimeFormatter
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Handles all UsageStatsManager interactions.
- * Fetches today's app usage and checks permission status.
+ * High-performance UsageStatsManager facade.
+ *
+ * Optimizations:
+ * - Delegates event-stream math to [UsageEventCalculator] (handles KEYGUARD_SHOWN/HIDDEN,
+ *   ACTIVITY_STOPPED, SCREEN_NON_INTERACTIVE, DEVICE_SHUTDOWN/STARTUP, and live screen-state guard).
+ * - Uses a 6-hour bounded pre-window lookback instead of 24 hours for fast IPC reads.
+ * - Caches today's snapshot for 15 seconds in memory to eliminate redundant Binder IPC across
+ *   Dashboard, Insights, Widget, and Background Monitor.
+ * - Provides [getCurrentForegroundPackage] for ultra-fast (<5ms) foreground checks in
+ *   [UsageMonitorService].
  */
 object UsageStatsHelper {
 
     private const val TAG = "UsageStatsHelper"
+    private const val CACHE_TTL_MILLIS = 15_000L
+    private const val PRE_WINDOW_LOOKBACK_MILLIS = 6 * 60 * 60 * 1000L
+    private const val FOREGROUND_LOOKBACK_MILLIS = 5 * 60 * 1000L
+
     private val appNameCache = ConcurrentHashMap<String, String>()
     private val systemAppCache = ConcurrentHashMap<String, Boolean>()
+
+    @Volatile
+    private var cachedTodayResult: TodayUsageResult? = null
+
+    @Volatile
+    private var cachedTodayTimestamp: Long = 0L
+
+    @Volatile
+    private var cachedLauncherPackage: String? = null
+
+    /** Invalidates the short-TTL in-memory snapshot (call after category changes or force refresh). */
+    fun invalidateCache() {
+        cachedTodayResult = null
+        cachedTodayTimestamp = 0L
+    }
 
     /**
      * Returns true if the PACKAGE_USAGE_STATS permission has been granted.
@@ -31,7 +62,7 @@ object UsageStatsHelper {
      */
     fun hasUsagePermission(context: Context): Boolean {
         val appOps = (context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager) ?: return false
-        val mode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             appOps.unsafeCheckOpNoThrow(
                 AppOpsManager.OPSTR_GET_USAGE_STATS,
                 Process.myUid(),
@@ -50,10 +81,62 @@ object UsageStatsHelper {
     }
 
     /**
-     * Fetches today's usage summary with explicit state to support loading/error UI.
+     * Returns true when the device screen is on AND unlocked.
      */
-    fun getTodaySummaryResult(context: Context): TodayUsageResult {
-        return getSummaryResultForDays(context, 1)
+    fun isScreenInteractiveAndUnlocked(context: Context): Boolean {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val interactive = powerManager?.isInteractive ?: true
+        val locked = keyguardManager?.isKeyguardLocked ?: false
+        return interactive && !locked
+    }
+
+    /**
+     * Ultra-fast query (scans only the last 5 minutes of events) to identify the active foreground app.
+     */
+    fun getCurrentForegroundPackage(context: Context): String? {
+        if (!hasUsagePermission(context) || !isScreenInteractiveAndUnlocked(context)) return null
+        return try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+            val now = System.currentTimeMillis()
+            val events = readRawEvents(usm, now - FOREGROUND_LOOKBACK_MILLIS, now)
+            var current: String? = null
+            for (ev in events) {
+                when (ev.eventType) {
+                    UsageEventCalculator.EVENT_ACTIVITY_RESUMED -> current = ev.packageName
+                    UsageEventCalculator.EVENT_ACTIVITY_PAUSED,
+                    UsageEventCalculator.EVENT_ACTIVITY_STOPPED -> {
+                        if (current == ev.packageName) current = null
+                    }
+                    UsageEventCalculator.EVENT_SCREEN_NON_INTERACTIVE,
+                    UsageEventCalculator.EVENT_KEYGUARD_SHOWN,
+                    UsageEventCalculator.EVENT_DEVICE_SHUTDOWN -> current = null
+                }
+            }
+            current
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to query current foreground package", e)
+            null
+        }
+    }
+
+    /**
+     * Fetches today's usage summary with short-TTL caching for fast repeated access.
+     */
+    fun getTodaySummaryResult(context: Context, forceRefresh: Boolean = false): TodayUsageResult {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = cachedTodayResult
+            if (cached != null && (now - cachedTodayTimestamp) < CACHE_TTL_MILLIS) {
+                return cached
+            }
+        }
+        val fresh = getSummaryResultForDays(context, 1)
+        if (fresh is TodayUsageResult.Success) {
+            cachedTodayResult = fresh
+            cachedTodayTimestamp = now
+        }
+        return fresh
     }
 
     /**
@@ -76,12 +159,29 @@ object UsageStatsHelper {
             val launcherPackage = getLauncherPackageName(packageManager)
 
             val aggregatedStats = mutableMapOf<String, Long>()
+            var launchCounts: Map<String, Int> = emptyMap()
+            var unlockCount = 0
+            var longestSessionMillis = 0L
+            var continuousSessionMillis = 0L
 
             if (daysCount == 1) {
-                // For today, rely on Events for real-time accuracy and local midnight alignment.
-                aggregatedStats.putAll(getUsageFromEvents(usageStatsManager, startTime, now))
+                // For today, use the single-pass event engine for exact midnight alignment & telemetry.
+                val preEvents = readRawEvents(usageStatsManager, startTime - PRE_WINDOW_LOOKBACK_MILLIS, startTime)
+                val todayEvents = readRawEvents(usageStatsManager, startTime, now)
+                val calc = UsageEventCalculator.calculate(
+                    preWindowEvents = preEvents,
+                    windowEvents = todayEvents,
+                    startTime = startTime,
+                    endTime = now,
+                    isScreenCurrentlyActive = isScreenInteractiveAndUnlocked(context)
+                )
+                aggregatedStats.putAll(calc.appDurations)
+                launchCounts = calc.appLaunchCounts
+                unlockCount = calc.unlockCount
+                longestSessionMillis = calc.longestSessionMillis
+                continuousSessionMillis = calc.currentContinuousSessionMillis
             } else {
-                // For multiple days, use queryAndAggregate which is efficient for historical data.
+                // For multi-day ranges, use queryAndAggregate which is fast for historical totals.
                 usageStatsManager.queryAndAggregateUsageStats(startTime, now).forEach { (pkg, stats) ->
                     aggregatedStats[pkg] = stats.totalTimeInForeground
                 }
@@ -100,7 +200,8 @@ object UsageStatsHelper {
                         packageName = packageName,
                         appName = appName,
                         totalTimeMillis = totalTime,
-                        category = if (isSystemOrLauncher) AppCategory.SYSTEM else getCategory(context, packageName)
+                        category = if (isSystemOrLauncher) AppCategory.SYSTEM else getCategory(context, packageName),
+                        launchCount = launchCounts[packageName] ?: 0
                     )
                 }
                 .filter { it.packageName != context.packageName }
@@ -109,13 +210,18 @@ object UsageStatsHelper {
                 .toList()
 
             val nonSystemUsage = usageList.filter { it.category != AppCategory.SYSTEM }
+            val totalAppLaunches = nonSystemUsage.sumOf { it.launchCount }
 
             val summary = DailyUsageSummary(
                 totalScreenTimeMillis = usageList.sumOf { it.totalTimeMillis },
                 weightedScreenTimeMillis = nonSystemUsage.sumOf { (it.totalTimeMillis * it.category.scoreWeight).toLong() },
                 topApps = nonSystemUsage.take(MAX_TOP_APPS),
                 fullUsageList = nonSystemUsage,
-                dayTimestamp = startTime
+                dayTimestamp = startTime,
+                unlockCount = unlockCount,
+                appLaunchCount = totalAppLaunches,
+                longestSessionMillis = longestSessionMillis,
+                continuousSessionMillis = continuousSessionMillis
             )
 
             if (summary.totalScreenTimeMillis > 0L || summary.topApps.isNotEmpty()) {
@@ -146,9 +252,18 @@ object UsageStatsHelper {
             val packageManager = context.packageManager
             val launcherPackage = getLauncherPackageName(packageManager)
 
-            val aggregatedStats = getUsageFromEvents(usageStatsManager, dayStart, dayEnd)
-            // An empty event stream does not prove zero usage; Android may no longer
-            // retain the events or usage access may have only just been granted.
+            val isToday = dayEnd >= System.currentTimeMillis() - 60_000L
+            val preEvents = readRawEvents(usageStatsManager, dayStart - PRE_WINDOW_LOOKBACK_MILLIS, dayStart)
+            val dayEvents = readRawEvents(usageStatsManager, dayStart, dayEnd)
+            val calc = UsageEventCalculator.calculate(
+                preWindowEvents = preEvents,
+                windowEvents = dayEvents,
+                startTime = dayStart,
+                endTime = dayEnd,
+                isScreenCurrentlyActive = if (isToday) isScreenInteractiveAndUnlocked(context) else false
+            )
+
+            val aggregatedStats = calc.appDurations
             if (aggregatedStats.isEmpty()) return DailyUsageSummary.EMPTY.copy(dayTimestamp = dayStart)
 
             val nonSystemUsage = aggregatedStats.filter { (pkg, time) ->
@@ -168,7 +283,8 @@ object UsageStatsHelper {
                         packageName = pkg,
                         appName = appName,
                         totalTimeMillis = time,
-                        category = getCategory(context, pkg)
+                        category = getCategory(context, pkg),
+                        launchCount = calc.appLaunchCounts[pkg] ?: 0
                     )
                 }
                 .sortedByDescending { it.totalTimeMillis }
@@ -180,13 +296,54 @@ object UsageStatsHelper {
                     (time * getCategory(context, pkg).scoreWeight).toLong()
                 },
                 topApps = topAppsList,
-                dayTimestamp = dayStart
+                dayTimestamp = dayStart,
+                unlockCount = calc.unlockCount,
+                appLaunchCount = nonSystemUsage.keys.sumOf { calc.appLaunchCounts[it] ?: 0 },
+                longestSessionMillis = calc.longestSessionMillis,
+                continuousSessionMillis = calc.currentContinuousSessionMillis
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to compute summary for dayStart=$dayStart", e)
             DailyUsageSummary.EMPTY.copy(dayTimestamp = dayStart)
         }
     }
+
+    private fun readRawEvents(
+        usm: UsageStatsManager,
+        startTime: Long,
+        endTime: Long
+    ): List<UsageEventCalculator.RawUsageEvent> {
+        if (endTime <= startTime) return emptyList()
+        val usageEvents = usm.queryEvents(startTime, endTime) ?: return emptyList()
+        val list = ArrayList<UsageEventCalculator.RawUsageEvent>(128)
+        val event = UsageEvents.Event()
+        while (usageEvents.hasNextEvent()) {
+            usageEvents.getNextEvent(event)
+            val type = event.eventType
+            if (type == UsageEventCalculator.EVENT_ACTIVITY_RESUMED ||
+                type == UsageEventCalculator.EVENT_ACTIVITY_PAUSED ||
+                type == UsageEventCalculator.EVENT_ACTIVITY_STOPPED ||
+                type == UsageEventCalculator.EVENT_SCREEN_INTERACTIVE ||
+                type == UsageEventCalculator.EVENT_SCREEN_NON_INTERACTIVE ||
+                type == UsageEventCalculator.EVENT_KEYGUARD_SHOWN ||
+                type == UsageEventCalculator.EVENT_KEYGUARD_HIDDEN ||
+                type == UsageEventCalculator.EVENT_DEVICE_SHUTDOWN ||
+                type == UsageEventCalculator.EVENT_DEVICE_STARTUP
+            ) {
+                list.add(
+                    UsageEventCalculator.RawUsageEvent(
+                        packageName = event.packageName ?: "",
+                        eventType = type,
+                        timestamp = event.timeStamp
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun resolveAppName(context: Context, packageName: String): String =
+        resolveAppName(context.packageManager, packageName)
 
     private fun isSystemOrLauncherPackage(
         packageManager: PackageManager,
@@ -199,76 +356,6 @@ object UsageStatsHelper {
             packageName == "android" ||
             packageName.lowercase().contains("launcher") ||
             packageName == "com.google.android.googlequicksearchbox"
-    }
-
-    private fun getUsageFromEvents(usm: UsageStatsManager, startTime: Long, endTime: Long): Map<String, Long> {
-        val stats = mutableMapOf<String, Long>()
-        val event = UsageEvents.Event()
-
-        var currentApp: String? = null
-        var lastTime = startTime
-
-        // 1. Determine the active app at startTime by looking back up to 24h
-        val preEvents = usm.queryEvents(startTime - 24 * 60 * 60 * 1000L, startTime)
-        while (preEvents.hasNextEvent()) {
-            preEvents.getNextEvent(event)
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> currentApp = event.packageName
-                UsageEvents.Event.ACTIVITY_PAUSED -> if (currentApp == event.packageName) currentApp = null
-                16, // SCREEN_NON_INTERACTIVE (API 28+)
-                26, // DEVICE_SHUTDOWN
-                27 -> currentApp = null
-            }
-        }
-
-        // 2. Process events in range using a single-foreground-app model to prevent double counting
-        val events = usm.queryEvents(startTime, endTime)
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val now = event.timeStamp
-
-            // Abrupt shutdown recovery (DEVICE_STARTUP = 27)
-            if (event.eventType == 27) {
-                currentApp = null
-                lastTime = maxOf(lastTime, now)
-                continue
-            }
-
-            if (currentApp != null) {
-                val duration = now - lastTime
-                if (duration > 0) {
-                    val app = currentApp
-                    stats[app] = (stats[app] ?: 0L) + duration
-                }
-            }
-
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    currentApp = event.packageName
-                }
-                UsageEvents.Event.ACTIVITY_PAUSED -> {
-                    if (currentApp == event.packageName) {
-                        currentApp = null
-                    }
-                }
-                16, // SCREEN_NON_INTERACTIVE
-                26 -> { // DEVICE_SHUTDOWN
-                    currentApp = null
-                }
-            }
-            lastTime = maxOf(lastTime, now)
-        }
-
-        // 3. Final session until the end of the requested period
-        if (currentApp != null) {
-            val duration = endTime - lastTime
-            if (duration > 0) {
-                val app = currentApp
-                stats[app] = (stats[app] ?: 0L) + duration
-            }
-        }
-
-        return stats
     }
 
     private fun isSystemApp(pm: PackageManager, packageName: String): Boolean {
@@ -298,11 +385,12 @@ object UsageStatsHelper {
     }
 
     private fun getLauncherPackageName(packageManager: PackageManager): String? {
+        cachedLauncherPackage?.let { return it }
         val intent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
             addCategory(android.content.Intent.CATEGORY_HOME)
         }
         val resolveInfo = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-        return resolveInfo?.activityInfo?.packageName
+        return resolveInfo?.activityInfo?.packageName?.also { cachedLauncherPackage = it }
     }
 
     fun getCategory(context: Context, packageName: String): AppCategory {
@@ -319,28 +407,40 @@ object UsageStatsHelper {
         "com.google.android.apps.sheets",
         "com.google.android.apps.slides",
         "com.microsoft.office",
+        "com.microsoft.teams",
         "com.slack",
         "com.todoist",
         "com.notion.id",
+        "md.obsidian",
         "com.evernote",
         "org.coursera.android",
         "com.duolingo",
         "com.google.android.calendar",
-        "com.google.android.gm"
+        "com.google.android.gm",
+        "com.github.android",
+        "com.termux",
+        "com.amazon.kindle",
+        "com.anki",
+        "com.ticktick.task"
     )
 
     private val DISTRACTING_PACKAGES = setOf(
         "com.instagram.android",
+        "com.instagram.barcelona", // Threads
         "com.facebook.katana",
         "com.twitter.android",
         "com.zhiliaoapp.musically", // TikTok
+        "com.ss.android.ugc.trill", // TikTok alt
         "com.snapchat.android",
         "com.google.android.youtube",
         "com.netflix.mediaclient",
         "com.reddit.frontpage",
         "com.valvesoftware.android.steam.community",
         "com.discord",
-        "com.whatsapp"
+        "com.whatsapp",
+        "tv.twitch.android.app",
+        "com.pinterest",
+        "org.telegram.messenger"
     )
 
     private const val MAX_TOP_APPS = 3
@@ -359,7 +459,11 @@ data class DailyUsageSummary(
     val topApps: List<AppUsageInfo>,
     val fullUsageList: List<AppUsageInfo> = emptyList(),
     val dayTimestamp: Long = 0L,
-    val isAvailable: Boolean = true
+    val isAvailable: Boolean = true,
+    val unlockCount: Int = 0,
+    val appLaunchCount: Int = 0,
+    val longestSessionMillis: Long = 0L,
+    val continuousSessionMillis: Long = 0L
 ) {
     companion object {
         val EMPTY = DailyUsageSummary(
@@ -381,7 +485,8 @@ data class AppUsageInfo(
     @SerializedName("packageName") val packageName: String,
     @SerializedName("appName") val appName: String,
     @SerializedName("totalTimeMillis") val totalTimeMillis: Long,
-    @SerializedName("category") val category: AppCategory = AppCategory.NEUTRAL
+    @SerializedName("category") val category: AppCategory = AppCategory.NEUTRAL,
+    @SerializedName("launchCount") val launchCount: Int = 0
 ) {
     /** Convenience property: total usage time in minutes. */
     val totalTimeMinutes: Long get() = totalTimeMillis / 1000 / 60

@@ -31,6 +31,7 @@ import android.widget.Toast
 import com.hsissa.zentra.databinding.DialogAppSearchBinding
 import com.hsissa.zentra.databinding.FragmentSettingsBinding
 import com.hsissa.zentra.service.AppCategory
+import com.hsissa.zentra.service.UsageMonitorService
 import com.hsissa.zentra.service.UsageStatsHelper
 import com.hsissa.zentra.service.TodayUsageResult
 import com.hsissa.zentra.util.TimeFormatter
@@ -75,6 +76,7 @@ class SettingsFragment : Fragment() {
             settingsManager = SettingsManager.getInstance(requireContext())
         }
 
+        setupBackgroundMonitoring()
         setupGoalSlider()
         setupQuietHours()
         setupClickListeners()
@@ -87,9 +89,159 @@ class SettingsFragment : Fragment() {
         loadApps()
     }
 
+    private fun setupBackgroundMonitoring() {
+        binding.switchBackgroundMonitor.isChecked = settingsManager.isBackgroundMonitorEnabled()
+        binding.switchBackgroundMonitor.setOnCheckedChangeListener { buttonView, isChecked ->
+            val ctx = requireContext()
+            if (isChecked) {
+                if (!UsageStatsHelper.hasUsagePermission(ctx)) {
+                    buttonView.isChecked = false
+                    Toast.makeText(ctx, R.string.bg_monitor_permission_needed, Toast.LENGTH_LONG).show()
+                    return@setOnCheckedChangeListener
+                }
+                settingsManager.setBackgroundMonitorEnabled(true)
+                if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) {
+                    requestNotifications()
+                }
+                UsageMonitorService.start(ctx)
+            } else {
+                settingsManager.setBackgroundMonitorEnabled(false)
+                UsageMonitorService.stop(ctx)
+            }
+        }
+
+        binding.switchContinuousBreak.isChecked = settingsManager.isContinuousBreakEnabled()
+        updateContinuousBreakLabel()
+        binding.switchContinuousBreak.setOnCheckedChangeListener { _, isChecked ->
+            settingsManager.setContinuousBreakEnabled(isChecked)
+            binding.btnContinuousBreakMinutes.isEnabled = isChecked
+        }
+        binding.btnContinuousBreakMinutes.isEnabled = settingsManager.isContinuousBreakEnabled()
+        binding.btnContinuousBreakMinutes.setOnClickListener { chooseContinuousBreakMinutes() }
+
+        binding.switchDailyBudget.isChecked = settingsManager.isDailyBudgetEnabled()
+        updateDailyBudgetLabel()
+        binding.switchDailyBudget.setOnCheckedChangeListener { _, isChecked ->
+            settingsManager.setDailyBudgetEnabled(isChecked)
+            binding.btnDailyBudgetMinutes.isEnabled = isChecked
+        }
+        binding.btnDailyBudgetMinutes.isEnabled = settingsManager.isDailyBudgetEnabled()
+        binding.btnDailyBudgetMinutes.setOnClickListener { chooseDailyBudgetMinutes() }
+
+        binding.switchFocusShield.isChecked = settingsManager.isFocusShieldEnabled()
+        binding.switchFocusShield.setOnCheckedChangeListener { _, isChecked ->
+            settingsManager.setFocusShieldEnabled(isChecked)
+        }
+
+        binding.switchStrictIntervention.isChecked = settingsManager.isStrictInterventionEnabled()
+        binding.switchStrictIntervention.setOnCheckedChangeListener { _, isChecked ->
+            settingsManager.setStrictInterventionEnabled(isChecked)
+        }
+    }
+
+    private fun updateContinuousBreakLabel() {
+        binding.btnContinuousBreakMinutes.text = getString(
+            R.string.continuous_break_interval_button,
+            settingsManager.getContinuousBreakMinutes()
+        )
+    }
+
+    private fun updateDailyBudgetLabel() {
+        val budgetMillis = settingsManager.getDailyScreenBudgetMinutes() * 60_000L
+        binding.btnDailyBudgetMinutes.text = getString(
+            R.string.daily_budget_button,
+            TimeFormatter.formatMillis(budgetMillis)
+        )
+    }
+
+    private fun chooseContinuousBreakMinutes() {
+        val presets = listOf(15, 30, 45, 60)
+        val labels = presets.map { "$it min" }.plus(getString(R.string.focus_custom)).toTypedArray()
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.continuous_break_choose_title)
+            .setItems(labels) { _, which ->
+                if (which < presets.size) {
+                    settingsManager.setContinuousBreakMinutes(presets[which])
+                    updateContinuousBreakLabel()
+                } else {
+                    promptMinutesDialog(
+                        titleRes = R.string.continuous_break_choose_title,
+                        currentValue = settingsManager.getContinuousBreakMinutes(),
+                        min = 5,
+                        max = 240
+                    ) { mins ->
+                        settingsManager.setContinuousBreakMinutes(mins)
+                        updateContinuousBreakLabel()
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun chooseDailyBudgetMinutes() {
+        val presets = listOf(120, 180, 240, 300)
+        val labels = presets.map { TimeFormatter.formatMillis(it * 60_000L) }
+            .plus(getString(R.string.focus_custom))
+            .toTypedArray()
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.daily_budget_choose_title)
+            .setItems(labels) { _, which ->
+                if (which < presets.size) {
+                    settingsManager.setDailyScreenBudgetMinutes(presets[which])
+                    updateDailyBudgetLabel()
+                } else {
+                    promptMinutesDialog(
+                        titleRes = R.string.daily_budget_choose_title,
+                        currentValue = settingsManager.getDailyScreenBudgetMinutes(),
+                        min = 15,
+                        max = 1440
+                    ) { mins ->
+                        settingsManager.setDailyScreenBudgetMinutes(mins)
+                        updateDailyBudgetLabel()
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun promptMinutesDialog(
+        titleRes: Int,
+        currentValue: Int,
+        min: Int,
+        max: Int,
+        onSave: (Int) -> Unit
+    ) {
+        val input = EditText(requireContext()).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "$min–$max min"
+            setText(currentValue.toString())
+        }
+        val dialog = MaterialAlertDialogBuilder(requireContext())
+            .setTitle(titleRes)
+            .setView(input)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString().toIntOrNull()
+                if (value == null || value !in min..max) {
+                    input.error = "Enter a number between $min and $max."
+                } else {
+                    onSave(value)
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
+    }
+
     private fun setupClickListeners() {
         binding.btnManageLimits.setOnClickListener { showAppLimits() }
         binding.btnFocusHistory.setOnClickListener { showFocusHistory() }
+        binding.btnExportCsv.setOnClickListener { exportUsageCsv() }
         binding.btnShareDiagnostics.setOnClickListener { shareDiagnostics() }
         binding.btnDeleteHistory.setOnClickListener { confirmDeleteHistory() }
         binding.btnDefaultThreshold.setOnClickListener { chooseDefaultThreshold() }
@@ -115,11 +267,49 @@ class SettingsFragment : Fragment() {
         }
     }
 
+    private fun exportUsageCsv() {
+        val database = AppDatabase.getDatabase(requireContext())
+        viewLifecycleOwner.lifecycleScope.launch {
+            val csv = withContext(Dispatchers.IO) {
+                val usageRecords = database.usageDao().getUsageRecords(0L)
+                val focusSessions = database.usageDao().getAllFocusSessions()
+                if (usageRecords.isEmpty() && focusSessions.isEmpty()) return@withContext null
+
+                buildString {
+                    appendLine("# Zentra Usage Summary")
+                    appendLine("Date,TotalScreenMinutes,WeightedScreenMinutes,Finalized")
+                    usageRecords.forEach { rec ->
+                        appendLine(
+                            "${TimeFormatter.formatDate(rec.dayTimestamp)},${rec.totalScreenTimeMillis / 60_000L},${rec.weightedScreenTimeMillis / 60_000L},${rec.isFinalized}"
+                        )
+                    }
+                    appendLine()
+                    appendLine("# Zentra Focus Sessions")
+                    appendLine("Date,DurationMinutes,Type,Completed")
+                    focusSessions.forEach { s ->
+                        appendLine("${TimeFormatter.formatDate(s.timestamp)},${s.durationMinutes},${s.sessionType},${s.completed}")
+                    }
+                }
+            }
+            if (!isAdded) return@launch
+            if (csv == null) {
+                Toast.makeText(requireContext(), R.string.export_usage_empty, Toast.LENGTH_SHORT).show()
+            } else {
+                val intent = Intent(Intent.ACTION_SEND)
+                    .setType("text/csv")
+                    .putExtra(Intent.EXTRA_SUBJECT, "Zentra Wellbeing Export")
+                    .putExtra(Intent.EXTRA_TEXT, csv)
+                startActivity(Intent.createChooser(intent, getString(R.string.export_usage_csv_title)))
+            }
+        }
+    }
+
     private fun shareDiagnostics() {
         val context = requireContext()
         val report = "Zentra ${BuildConfig.VERSION_NAME}\nAndroid API ${Build.VERSION.SDK_INT}\n" +
             "Usage access: ${UsageStatsHelper.hasUsagePermission(context)}\n" +
             "Notifications enabled: ${NotificationManagerCompat.from(context).areNotificationsEnabled()}\n" +
+            "Background monitor active: ${UsageMonitorService.isRunning}\n" +
             "Secure settings available: ${!settingsManager.usingFallbackPreferences}"
         val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report)
         startActivity(Intent.createChooser(intent, getString(R.string.share_diagnostics_title)))
@@ -176,6 +366,7 @@ class SettingsFragment : Fragment() {
                             database.usageDao().deleteFocusStreaks()
                         }
                     }
+                    UsageStatsHelper.invalidateCache()
                     settingsManager.clearLastFocusScore()
                     ZentraWidgetProvider.notifyWidgetDataChanged(requireContext())
                     Toast.makeText(requireContext(), R.string.history_deleted, Toast.LENGTH_LONG).show()
@@ -386,8 +577,6 @@ class SettingsFragment : Fragment() {
                         val packageName = info.activityInfo.packageName
                         val appName = info.loadLabel(pm).toString()
                         val category = UsageStatsHelper.getCategory(context, packageName)
-                        // Avoid eagerly decoding Drawable bitmaps for all installed apps into memory;
-                        // AppCategoryAdapter loads and caches icons lazily on bind.
                         AppItem(packageName = packageName, appName = appName, icon = null, category = category)
                     }.sortedBy { it.appName }
             }
@@ -405,6 +594,7 @@ class SettingsFragment : Fragment() {
             .setItems(names) { _, which ->
                 val selectedCategory = categories[which]
                 settingsManager.setAppCategory(app.packageName, selectedCategory)
+                UsageStatsHelper.invalidateCache()
                 app.category = selectedCategory
                 adapter.notifyDataSetChanged()
                 if (targetAdapter !== adapter) {
@@ -413,6 +603,7 @@ class SettingsFragment : Fragment() {
             }
             .setNeutralButton(R.string.reset_category) { _, _ ->
                 settingsManager.resetAppCategory(app.packageName)
+                UsageStatsHelper.invalidateCache()
                 app.category = UsageStatsHelper.getCategory(requireContext(), app.packageName)
                 adapter.notifyDataSetChanged()
                 if (targetAdapter !== adapter) targetAdapter.notifyDataSetChanged()

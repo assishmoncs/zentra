@@ -1,16 +1,12 @@
 package com.hsissa.zentra.service
 
-import android.content.Context
-import android.content.Intent
 import android.content.ComponentName
-import android.app.PendingIntent
+import android.content.Context
 import android.service.quicksettings.TileService
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.hsissa.zentra.R
-import com.hsissa.zentra.ui.MainActivity
+import com.hsissa.zentra.util.NotificationHelper
+import com.hsissa.zentra.widget.ZentraWidgetProvider
 
 class FocusCompletionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
@@ -21,20 +17,13 @@ class FocusCompletionWorker(context: Context, params: WorkerParameters) : Corout
         if (System.currentTimeMillis() < session.end) return Result.retry()
         return try {
             val completed = store.complete(id)
-            TileService.requestListeningState(applicationContext, ComponentName(applicationContext, FocusTileService::class.java))
+            TileService.requestListeningState(
+                applicationContext,
+                ComponentName(applicationContext, FocusTileService::class.java)
+            )
+            ZentraWidgetProvider.notifyWidgetDataChanged(applicationContext)
             if (completed && !FocusSessionService.isSessionActive) {
-                val notifications = NotificationManagerCompat.from(applicationContext)
-                if (notifications.areNotificationsEnabled()) {
-                    val intent = PendingIntent.getActivity(applicationContext, 0,
-                        Intent(applicationContext, MainActivity::class.java),
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                    val notification = NotificationCompat.Builder(applicationContext, FocusSessionService.CHANNEL_ID)
-                        .setSmallIcon(R.drawable.ic_launcher_foreground)
-                        .setContentTitle(if (session.isBreak) "Break Finished!" else "Focus Session Finished!")
-                        .setContentText(if (session.isBreak) "Your break is complete." else "Great job staying focused.")
-                        .setContentIntent(intent).setAutoCancel(true).build()
-                    try { notifications.notify(FocusSessionService.NOTIFICATION_ID, notification) } catch (_: SecurityException) { }
-                }
+                NotificationHelper.showFocusFinishedNotification(applicationContext, session.isBreak)
             }
             Result.success()
         } catch (_: Exception) {

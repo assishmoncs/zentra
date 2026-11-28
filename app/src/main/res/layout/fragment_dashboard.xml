@@ -396,6 +396,100 @@
                         android:textColor="@color/text_primary"
                         android:fontFamily="sans-serif-medium" />
 
+                    <TextView
+                        android:id="@+id/tvBudgetProgress"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_xs"
+                        android:text=""
+                        android:textSize="@dimen/text_caption"
+                        android:textColor="@color/accent"
+                        android:visibility="gone" />
+
+                    <!-- Today's live telemetry row -->
+                    <LinearLayout
+                        android:id="@+id/layoutTelemetryRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_lg"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/telemetry_unlocks_label"
+                                android:textSize="11sp"
+                                android:textColor="@color/text_tertiary"
+                                android:letterSpacing="0.08" />
+
+                            <TextView
+                                android:id="@+id/tvUnlockCount"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="@string/score_placeholder"
+                                android:textSize="@dimen/text_body_large"
+                                android:textColor="@color/text_primary"
+                                android:fontFamily="sans-serif-medium" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/telemetry_launches_label"
+                                android:textSize="11sp"
+                                android:textColor="@color/text_tertiary"
+                                android:letterSpacing="0.08" />
+
+                            <TextView
+                                android:id="@+id/tvLaunchCount"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="@string/score_placeholder"
+                                android:textSize="@dimen/text_body_large"
+                                android:textColor="@color/text_primary"
+                                android:fontFamily="sans-serif-medium" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/telemetry_longest_label"
+                                android:textSize="11sp"
+                                android:textColor="@color/text_tertiary"
+                                android:letterSpacing="0.08" />
+
+                            <TextView
+                                android:id="@+id/tvLongestSession"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="@string/score_placeholder"
+                                android:textSize="@dimen/text_body_large"
+                                android:textColor="@color/text_primary"
+                                android:fontFamily="sans-serif-medium" />
+                        </LinearLayout>
+                    </LinearLayout>
+
                     <View
                         android:layout_width="match_parent"
                         android:layout_height="1dp"

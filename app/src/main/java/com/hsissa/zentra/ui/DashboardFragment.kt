@@ -26,6 +26,7 @@ import com.hsissa.zentra.databinding.FragmentDashboardBinding
 import com.hsissa.zentra.service.DailyUsageSummary
 import com.hsissa.zentra.service.FocusSessionService
 import com.hsissa.zentra.service.TodayUsageResult
+import com.hsissa.zentra.service.UsageMonitorService
 import com.hsissa.zentra.service.UsageStatsHelper
 import com.hsissa.zentra.ui.dashboard.DashboardViewModel
 import com.hsissa.zentra.util.TimeFormatter
@@ -123,6 +124,7 @@ class DashboardFragment : Fragment() {
         }
 
         binding.btnRetry.setOnClickListener {
+            UsageStatsHelper.invalidateCache()
             viewModel.loadData()
         }
 
@@ -178,8 +180,13 @@ class DashboardFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        if (UsageStatsHelper.hasUsagePermission(requireContext())) {
+        val ctx = requireContext()
+        if (UsageStatsHelper.hasUsagePermission(ctx)) {
             showContent()
+            // Ensure opt-in background monitor resumes cleanly if enabled (e.g., after reboot on API 35+)
+            if (settingsManager.isBackgroundMonitorEnabled() && !UsageMonitorService.isRunning) {
+                UsageMonitorService.start(ctx)
+            }
         } else {
             showPermissionRequest()
         }
@@ -206,6 +213,10 @@ class DashboardFragment : Fragment() {
         binding.tvFeedback.text = getString(R.string.score_unavailable)
         binding.tvGoalStatus.text = getString(R.string.score_unavailable)
         binding.tvTotalTime.text = getString(R.string.score_unavailable)
+        binding.tvBudgetProgress.visibility = View.GONE
+        binding.tvUnlockCount.text = getString(R.string.score_placeholder)
+        binding.tvLaunchCount.text = getString(R.string.score_placeholder)
+        binding.tvLongestSession.text = getString(R.string.score_placeholder)
         binding.tvNoApps.visibility = View.VISIBLE
         listOf(binding.tvApp1, binding.tvApp2, binding.tvApp3).forEach { it.visibility = View.GONE }
     }
@@ -224,7 +235,11 @@ class DashboardFragment : Fragment() {
         val score = ScoreManager.computeScore(usageSummary.weightedScreenTimeMillis)
         val feedbackResId = ScoreManager.getFeedbackResId(score)
 
-        settingsManager.setLastFocusScore(score)
+        settingsManager.setLastWidgetTelemetry(
+            score = score,
+            screenTimeMillis = usageSummary.totalScreenTimeMillis,
+            unlockCount = usageSummary.unlockCount
+        )
         ZentraWidgetProvider.notifyWidgetDataChanged(requireContext())
 
         binding.tvScore.text = score.toString()
@@ -239,6 +254,36 @@ class DashboardFragment : Fragment() {
             R.string.screen_time_today,
             TimeFormatter.formatMillis(usageSummary.totalScreenTimeMillis),
         )
+
+        // Live telemetry strip
+        binding.tvUnlockCount.text = usageSummary.unlockCount.toString()
+        binding.tvLaunchCount.text = usageSummary.appLaunchCount.toString()
+        binding.tvLongestSession.text = TimeFormatter.formatMillis(usageSummary.longestSessionMillis)
+
+        // Daily screen-time budget progress
+        if (settingsManager.isDailyBudgetEnabled()) {
+            val budgetMillis = settingsManager.getDailyScreenBudgetMinutes() * 60_000L
+            val pct = ((usageSummary.totalScreenTimeMillis * 100) / budgetMillis.coerceAtLeast(1L)).toInt()
+            binding.tvBudgetProgress.text = getString(
+                R.string.dashboard_budget_format,
+                TimeFormatter.formatMillis(usageSummary.totalScreenTimeMillis),
+                TimeFormatter.formatMillis(budgetMillis),
+                pct
+            )
+            binding.tvBudgetProgress.setTextColor(
+                ContextCompat.getColor(
+                    requireContext(),
+                    when {
+                        pct >= 100 -> R.color.score_low
+                        pct >= 80 -> R.color.score_mid
+                        else -> R.color.accent
+                    }
+                )
+            )
+            binding.tvBudgetProgress.visibility = View.VISIBLE
+        } else {
+            binding.tvBudgetProgress.visibility = View.GONE
+        }
 
         renderTopApps(usageSummary)
         renderGoalStatus(score)

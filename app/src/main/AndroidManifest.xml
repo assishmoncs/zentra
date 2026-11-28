@@ -9,9 +9,12 @@
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Required for FocusSessionService on Android 9+ and Android 14 (API 34) -->
+    <!-- Required for FocusSessionService and opt-in UsageMonitorService on Android 9+ / 14+ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!-- Required to restore periodic checks and monitoring after reboot -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Scoped package visibility replacing restricted QUERY_ALL_PACKAGES -->
     <queries>
@@ -57,21 +60,48 @@
         </service>
 
         <service
+            android:name=".service.UsageMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Opt-in real-time digital wellbeing screen-time monitor for continuous usage break reminders and app limits" />
+        </service>
+
+        <service
             android:name=".service.FocusTileService"
             android:exported="true"
-            android:icon="@drawable/ic_launcher_foreground"
-            android:label="Zentra Focus"
+            android:icon="@drawable/ic_qs_focus"
+            android:label="@string/qs_tile_label_idle"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
         </service>
+
+        <receiver
+            android:name=".service.ZentraActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".service.BootCompletedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".widget.ZentraWidgetProvider"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.hsissa.zentra.widget.ACTION_REFRESH" />
+                <action android:name="com.hsissa.zentra.widget.ACTION_TOGGLE_FOCUS" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

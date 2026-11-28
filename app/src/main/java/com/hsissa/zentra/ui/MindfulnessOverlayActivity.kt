@@ -1,5 +1,6 @@
 package com.hsissa.zentra.ui
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.CountDownTimer
 import androidx.appcompat.app.AppCompatActivity
@@ -23,6 +24,11 @@ class MindfulnessOverlayActivity : AppCompatActivity() {
         startMindfulTimer()
 
         binding.btnClose.setOnClickListener {
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            startActivity(homeIntent)
             finish()
         }
     }
@@ -50,5 +56,6 @@ class MindfulnessOverlayActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_APP_NAME = "extra_app_name"
+        const val EXTRA_PACKAGE_NAME = "extra_package_name"
     }
 }

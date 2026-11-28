@@ -1,21 +1,19 @@
 package com.hsissa.zentra.service
 
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
-import android.content.Intent
 import android.content.ComponentName
+import android.content.Intent
 import android.os.Binder
-import android.os.Build
 import android.os.CountDownTimer
 import android.os.IBinder
 import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import com.hsissa.zentra.R
 import com.hsissa.zentra.ui.MainActivity
+import com.hsissa.zentra.util.NotificationHelper
+import com.hsissa.zentra.widget.ZentraWidgetProvider
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +47,7 @@ class FocusSessionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        NotificationHelper.createNotificationChannel(this)
         sessionStore = FocusSessionStore(applicationContext)
         sessionStore.active()?.let { restoreSession(it) }
     }
@@ -63,12 +61,27 @@ class FocusSessionService : Service() {
             ACTION_STOP_SESSION -> {
                 stopSession()
             }
+            ACTION_RECOVER_OVERDUE -> {
+                val active = sessionStore.active()
+                if (active != null && active.end <= System.currentTimeMillis()) {
+                    restoreSession(active)
+                } else {
+                    stopSelf()
+                }
+            }
         }
         return START_NOT_STICKY
     }
 
     fun startSession(durationMinutes: Int = DEFAULT_DURATION_MINUTES, isBreak: Boolean = false) {
-        if (sessionStore.active() != null) return
+        val existing = sessionStore.active()
+        if (existing != null) {
+            if (existing.end <= System.currentTimeMillis()) {
+                // Complete the overdue session cleanly instead of blocking new sessions
+                restoreSession(existing)
+            }
+            return
+        }
         if (durationMinutes !in 1..1440) return
         restoreSession(sessionStore.start(durationMinutes, isBreak))
     }
@@ -80,16 +93,15 @@ class FocusSessionService : Service() {
         remainingTimeMillis = totalMs
         isRunning = true
         isSessionActive = true
-        refreshTile()
+        refreshTileAndWidget()
 
         // Use native Android chronometer countdown instead of per-second Binder notify() calls
         startForeground(
             NOTIFICATION_ID,
-            buildNotification(
+            buildOngoingNotification(
                 title = if (isBreak) "Break in Progress" else "Focus Session in Progress",
                 content = if (isBreak) "Take a break (${formatTime(totalMs)})" else "Stay focused (${formatTime(totalMs)})",
-                targetEndTimeMillis = session.end,
-                ongoing = true
+                targetEndTimeMillis = session.end
             )
         )
 
@@ -110,15 +122,10 @@ class FocusSessionService : Service() {
                     withContext(Dispatchers.Main) {
                         isRunning = false
                         isSessionActive = false
-                        refreshTile()
+                        refreshTileAndWidget()
                         onFinishListener?.invoke()
-                        updateNotification(
-                            title = if (isBreak) "Break Finished!" else "Focus Session Finished!",
-                            content = if (isBreak) "Your break is complete." else "Great job staying focused.",
-                            targetEndTimeMillis = null,
-                            ongoing = false
-                        )
-                        stopForeground(STOP_FOREGROUND_DETACH)
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        NotificationHelper.showFocusFinishedNotification(applicationContext, isBreak)
                         stopSelf()
                     }
                 }
@@ -131,8 +138,8 @@ class FocusSessionService : Service() {
         sessionStore.cancel()
         isRunning = false
         isSessionActive = false
-        refreshTile()
         remainingTimeMillis = 0
+        refreshTileAndWidget()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -144,63 +151,45 @@ class FocusSessionService : Service() {
         super.onDestroy()
     }
 
-    private fun refreshTile() {
+    private fun refreshTileAndWidget() {
         TileService.requestListeningState(this, ComponentName(this, FocusTileService::class.java))
+        ZentraWidgetProvider.notifyWidgetDataChanged(applicationContext)
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Focus Session",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Shows progress during active focus sessions"
-            }
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(
+    private fun buildOngoingNotification(
         title: String,
         content: String,
-        targetEndTimeMillis: Long?,
-        ongoing: Boolean
+        targetEndTimeMillis: Long
     ): Notification {
-        val intent = Intent(this, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(
+        val openIntent = PendingIntent.getActivity(
             this,
             0,
-            intent,
+            Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val stopIntent = Intent(this, FocusSessionService::class.java).apply {
+            action = ACTION_STOP_SESSION
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, NotificationHelper.CHANNEL_FOCUS_ONGOING)
             .setContentTitle(title)
             .setContentText(content)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentIntent(pendingIntent)
-            .setOngoing(ongoing)
+            .setSmallIcon(R.drawable.ic_notif_zentra)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
             .setOnlyAlertOnce(true)
-
-        if (targetEndTimeMillis != null) {
-            builder.setWhen(targetEndTimeMillis)
-                .setUsesChronometer(true)
-                .setChronometerCountDown(true)
-        }
-
-        return builder.build()
-    }
-
-    private fun updateNotification(
-        title: String,
-        content: String,
-        targetEndTimeMillis: Long?,
-        ongoing: Boolean
-    ) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, buildNotification(title, content, targetEndTimeMillis, ongoing))
+            .setWhen(targetEndTimeMillis)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
+            .addAction(0, getString(R.string.focus_session_stop), stopPendingIntent)
+            .build()
     }
 
     private fun formatTime(millis: Long): String {
@@ -210,10 +199,12 @@ class FocusSessionService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "focus_session_channel"
+        const val CHANNEL_ID = NotificationHelper.CHANNEL_FOCUS_ONGOING
         const val NOTIFICATION_ID = 2001
+        const val NOTIFICATION_ID_ALERT = 2002
         const val ACTION_START_SESSION = "com.hsissa.zentra.action.START_FOCUS_SESSION"
         const val ACTION_STOP_SESSION = "com.hsissa.zentra.action.STOP_FOCUS_SESSION"
+        const val ACTION_RECOVER_OVERDUE = "com.hsissa.zentra.action.RECOVER_OVERDUE_SESSION"
         const val EXTRA_DURATION_MINUTES = "extra_duration_minutes"
         const val EXTRA_IS_BREAK = "extra_is_break"
         const val DEFAULT_DURATION_MINUTES = 25

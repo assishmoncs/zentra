@@ -9,12 +9,12 @@
     <string name="close">Close</string>
     <string name="settings_header_subtitle">Shape Zentra around how you want to use your time.</string>
     <string name="reminders_title">APP REMINDERS</string>
-    <string name="reminders_description">Set daily app usage reminders. Checks are approximate and may be delayed; Zentra does not block apps.</string>
+    <string name="reminders_description">Set daily app usage reminders. Enable Background Monitor below for near-real-time alerts and break reminders.</string>
     <string name="manage_limits">Manage app reminders</string>
     <string name="default_reminders">Remind me about distracting apps</string>
     <string name="default_threshold">Set distracting-app reminder threshold</string>
     <string name="notification_settings">Enable or manage notifications</string>
-    <string name="notification_explanation">Notifications let Zentra show focus updates and optional usage reminders.</string>
+    <string name="notification_explanation">Notifications let Zentra show focus updates, break reminders, and app limit alerts.</string>
     <string name="focus_without_notifications">Continue without notifications</string>
     <string name="no_apps_for_limits">No apps found. Try again after installed apps load.</string>
     <string name="limit_minutes_hint">Daily limit in minutes (1–1440)</string>
@@ -60,10 +60,71 @@
     <string name="mindfulness_complete">Mindful Pause Complete</string>
     <string name="mindfulness_continue">Continue to Home</string>
     <string name="mindfulness_logo_description">Zentra</string>
-    <string name="widget_title">Zentra Focus</string>
+
+    <!-- Widget -->
+    <string name="widget_title">ZENTRA</string>
     <string name="widget_score_placeholder">Focus Score: --</string>
     <string name="widget_open_description">Open Zentra</string>
     <string name="widget_score_description">Current Focus Score</string>
+    <string name="widget_refresh">↻ Refresh</string>
+    <string name="widget_screen_time_format">Screen: %1$s</string>
+    <string name="widget_screen_time_placeholder">Screen: --</string>
+    <string name="widget_unlocks_format">%1$d unlocks today</string>
+    <string name="widget_unlocks_placeholder">-- unlocks</string>
+    <string name="widget_focus_start">Start 25m Focus</string>
+    <string name="widget_focus_stop_format">Stop Focus (%1$dm left)</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="qs_tile_label_idle">Zentra Focus</string>
+    <string name="qs_tile_label_active">Focusing</string>
+    <string name="qs_tile_subtitle_idle">Tap for 25m</string>
+    <string name="qs_tile_subtitle_active">%1$dm left</string>
+    <string name="qs_tile_subtitle_break">Break · %1$dm left</string>
+
+    <!-- Background Monitor & Notifications -->
+    <string name="bg_monitor_section_title">BACKGROUND MONITORING &amp; BREAKS</string>
+    <string name="bg_monitor_title">Zentra Live Monitor</string>
+    <string name="bg_monitor_starting">Monitoring screen time…</string>
+    <string name="bg_monitor_status_format">Screen: %1$s · Score: %2$d · %3$d unlocks</string>
+    <string name="bg_monitor_pause_action">Pause</string>
+    <string name="bg_monitor_toggle_label">Run live background monitor</string>
+    <string name="bg_monitor_toggle_desc">Tracks active screen time only while screen is on (0% drain when off) and fires timely break &amp; limit alerts.</string>
+    <string name="bg_monitor_permission_needed">Please grant Usage Access in Dashboard first to enable live monitoring.</string>
+    <string name="continuous_break_toggle_label">Notify after continuous screen time</string>
+    <string name="continuous_break_interval_button">Break alert after: %1$d min</string>
+    <string name="continuous_break_choose_title">Notify after continuous usage</string>
+    <string name="daily_budget_toggle_label">Daily screen-time budget alert</string>
+    <string name="daily_budget_button">Daily budget: %1$s</string>
+    <string name="daily_budget_choose_title">Set daily screen-time budget</string>
+    <string name="focus_shield_toggle_label">Focus Mode Distraction Shield</string>
+    <string name="focus_shield_toggle_desc">Alert when a distracting app is opened during an active focus session.</string>
+    <string name="strict_intervention_toggle_label">Auto Mindful Pause on limit</string>
+    <string name="strict_intervention_toggle_desc">Show 5-second breathing pause when an exceeded app is active during live monitoring.</string>
+    <string name="export_usage_csv">Export usage &amp; focus data (CSV)</string>
+    <string name="export_usage_csv_title">Export Zentra CSV Report</string>
+    <string name="export_usage_empty">No saved usage or focus history to export yet.</string>
+
+    <string name="action_mindful_pause">Mindful Pause</string>
+    <string name="action_snooze_15m">Snooze 15m</string>
+    <string name="break_reminder_title">Time for a short break</string>
+    <string name="break_reminder_message">You\'ve been continuously on screen for %1$d minutes. Rest your eyes and stretch for a moment.</string>
+    <string name="break_reminder_subject">your screen</string>
+    <string name="budget_warning_title">Approaching daily screen budget</string>
+    <string name="budget_warning_message">You\'ve used %1$s of your %2$s daily screen-time budget (80%%).</string>
+    <string name="budget_exceeded_title">Daily screen budget reached</string>
+    <string name="budget_exceeded_message">You\'ve reached %1$s today, exceeding your %2$s daily budget.</string>
+    <string name="focus_shield_alert_title">Focus Shield Active</string>
+    <string name="focus_shield_alert_message">You opened %1$s during a focus session. Return to your task?</string>
+    <string name="limit_warning_title">%1$s limit almost reached</string>
+    <string name="limit_warning_message">About %1$d min remaining before your daily limit for this app.</string>
+    <string name="limit_reached_title">%1$s daily limit reached</string>
+    <string name="limit_reached_message">You\'ve used %1$s today (limit: %2$d min). Tap for a mindful pause.</string>
+
+    <!-- Dashboard Telemetry -->
+    <string name="telemetry_unlocks_label">UNLOCKS</string>
+    <string name="telemetry_launches_label">APP OPENS</string>
+    <string name="telemetry_longest_label">LONGEST</string>
+    <string name="dashboard_budget_format">Daily Budget: %1$s / %2$s (%3$d%%)</string>
 
     <string name="app_title">ZENTRA</string>
     <string name="app_subtitle">Mindful Digital Usage</string>
